@@ -13,49 +13,70 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and extract uploaded project ZIP
+      - name: Extract Android project ZIP
         shell: bash
         run: |
           set -euo pipefail
 
           ZIP_FILE=""
-          if [ -f "ChessBotAndroid-v0.3-alpha.zip" ]; then
-            ZIP_FILE="ChessBotAndroid-v0.3-alpha.zip"
+          if [ -f "ChessBotAndroid.zip" ]; then
+            ZIP_FILE="ChessBotAndroid.zip"
           else
-            ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' -print -quit)"
+            ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' -print -quit || true)"
           fi
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "::error::No project ZIP found in the repository root."
-            echo "Upload ChessBotAndroid-v0.3-alpha.zip to the repository root."
+            echo "::error::Upload the project ZIP to the repository root first."
             exit 1
           fi
 
-          echo "Using archive: $ZIP_FILE"
-          EXTRACT_DIR="$RUNNER_TEMP/chessbot-extracted"
+          EXTRACT_DIR="$RUNNER_TEMP/chessbot-project"
           mkdir -p "$EXTRACT_DIR"
           unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
 
-          PROJECT_FILE="$(find "$EXTRACT_DIR" -type f \\( -name 'settings.gradle' -o -name 'settings.gradle.kts' \\) -print -quit)"
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "::error::ZIP extracted, but settings.gradle or settings.gradle.kts was not found."
-            echo "Make sure the ZIP contains the Android project, not another ZIP."
-            find "$EXTRACT_DIR" -maxdepth 3 -type f | head -80
+          SETTINGS_FILE="$(find "$EXTRACT_DIR" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::Could not find settings.gradle or settings.gradle.kts inside the ZIP."
             exit 1
           fi
 
-          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project directory: $PROJECT_DIR"
+          echo "Project found at: $PROJECT_DIR"
 
-          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "::error::The extracted project does not contain app/build.gradle or app/build.gradle.kts."
+      - name: Prepare Stockfish ARM64 asset
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ASSETS="$PROJECT_DIR/app/src/main/assets"
+          mkdir -p "$ASSETS"
+
+          # The uploaded ZIP contains Stockfish in:
+          # app/src/main/assets/stockfish/stockfish-android-arm64-universal
+          SOURCE="$ASSETS/stockfish/stockfish-android-arm64-universal"
+
+          if [ -f "$SOURCE" ]; then
+            cp "$SOURCE" "$ASSETS/stockfish-arm64"
+            chmod 755 "$ASSETS/stockfish-arm64"
+            echo "Prepared Stockfish asset from the stockfish/ folder."
+          elif [ -f "$ASSETS/stockfish-arm64" ]; then
+            chmod 755 "$ASSETS/stockfish-arm64"
+            echo "Stockfish asset already has the expected name."
+          else
+            echo "::error::Stockfish binary not found."
+            echo "Expected: $SOURCE"
+            echo "Or: $ASSETS/stockfish-arm64"
+            find "$ASSETS" -maxdepth 3 -type f -printf '%p (%s bytes)\n' || true
             exit 1
           fi
+
+          ls -lh "$ASSETS/stockfish-arm64"
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -67,20 +88,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-
-      - name: Check project files
-        working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "Android project files:"
-          ls -la
-          if [ ! -f "gradlew" ]; then
-            echo "::warning::No Gradle wrapper found. The workflow will use the installed Gradle 8.7."
-          fi
-          if [ ! -f "app/src/main/assets/stockfish-arm64" ]; then
-            echo "::warning::Stockfish ARM64 asset is missing. APK may build, but engine analysis will not work until the asset is added."
-          fi
 
       - name: Build debug APK
         working-directory: ${{ env.PROJECT_DIR }}
