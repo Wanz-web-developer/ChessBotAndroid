@@ -1,9 +1,9 @@
 name: Build ChessBot Android APK
 
 on:
+  workflow_dispatch:
   release:
     types: [published]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download project ZIP from GitHub Release
+      - name: Download latest released project ZIP
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -25,15 +25,18 @@ jobs:
 
           if [ "${{ github.event_name }}" = "release" ]; then
             TAG="${{ github.event.release.tag_name }}"
+            echo "Downloading ZIP from release tag: $TAG"
+            gh release download "$TAG"               --repo "$GITHUB_REPOSITORY"               --pattern "ChessBotAndroid.zip"               --dir "$RUNNER_TEMP"
           else
-            echo "::error::For manual runs, publish a GitHub Release containing the asset ChessBotAndroid.zip, then run this workflow from that release."
-            exit 1
+            echo "Manual run: downloading ZIP from the latest published release."
+            gh release download               --repo "$GITHUB_REPOSITORY"               --pattern "ChessBotAndroid.zip"               --dir "$RUNNER_TEMP"
           fi
 
-          gh release download "$TAG"             --repo "$GITHUB_REPOSITORY"             --pattern "ChessBotAndroid.zip"             --dir "$RUNNER_TEMP"
-
           ZIP_FILE="$RUNNER_TEMP/ChessBotAndroid.zip"
-          test -f "$ZIP_FILE"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::ChessBotAndroid.zip was not found in the selected release."
+            exit 1
+          fi
 
           EXTRACT_DIR="$RUNNER_TEMP/chessbot-project"
           mkdir -p "$EXTRACT_DIR"
@@ -41,31 +44,35 @@ jobs:
 
           SETTINGS_FILE="$(find "$EXTRACT_DIR" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::The ZIP does not contain an Android Gradle project."
+            echo "::error::No settings.gradle(.kts) found inside the ZIP. Check the ZIP contents."
+            find "$EXTRACT_DIR" -maxdepth 4 -type f | head -100
             exit 1
           fi
 
           PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project found at: $PROJECT_DIR"
+          echo "Project directory: $PROJECT_DIR"
 
-      - name: Prepare Stockfish asset
+      - name: Prepare Stockfish ARM64 asset
         shell: bash
         run: |
           set -euo pipefail
           ASSETS="$PROJECT_DIR/app/src/main/assets"
+          SOURCE="$ASSETS/stockfish/stockfish-android-arm64-universal"
           mkdir -p "$ASSETS"
 
-          SOURCE="$ASSETS/stockfish/stockfish-android-arm64-universal"
           if [ -f "$SOURCE" ]; then
             cp "$SOURCE" "$ASSETS/stockfish-arm64"
-            chmod 755 "$ASSETS/stockfish-arm64"
           elif [ -f "$ASSETS/stockfish-arm64" ]; then
-            chmod 755 "$ASSETS/stockfish-arm64"
+            echo "Stockfish already has the expected filename."
           else
-            echo "::error::Stockfish binary was not found in the extracted project."
+            echo "::error::Stockfish binary not found at the expected path."
+            find "$ASSETS" -maxdepth 3 -type f -printf '%p (%s bytes)\n' || true
             exit 1
           fi
+
+          chmod 755 "$ASSETS/stockfish-arm64"
+          ls -lh "$ASSETS/stockfish-arm64"
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
